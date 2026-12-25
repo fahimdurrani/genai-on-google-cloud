@@ -1,12 +1,25 @@
-# Production Non-Negotiables ("Zero Room for Error" Notes)
+# GenAI on Google Cloud — Learning Record & Production Notes
 
-A living field manual of production failure modes, blast-radius controls, and enterprise guardrails gathered while working through *GenAI on Google Cloud*.
+A living record of hands-on builds, core chapter takeaways, and production "zero room for error" guardrails.
 
 ---
 
 ## Chapter 1: Foundation Models, Prompting & Agent Anatomy
 
-### 1. Runaway Agent Loops (`while True:` is Forbidden in Production)
+### What I Built (`chapter-1/colabs/ch1_practice.ipynb`)
+1. Benchmarked `thinking_config` (`MINIMAL` → `HIGH`) for latency vs. thought-token cost.
+2. Steered tone & policy with `system_instruction` + multi-turn few-shot `contents`.
+3. Locked output into guaranteed JSON using a Pydantic `BaseModel` schema (`Literal`).
+4. Wired a real multi-step Agent Loop (Model + Tools + State + `MAX_AGENT_STEPS` Orchestration).
+
+### Core Concepts Proved
+- Save `HIGH` thinking for hard problems; use `MINIMAL` for fast, high-volume tasks.
+- Put few-shot examples in `contents` for one-off classifiers, and inside `system_instruction` for multi-turn chatbots.
+- Use **RAG / Tools** for changing facts, **Schemas** for strict formatting, and **Fine-tuning** only for specialized style/skills.
+- LLMs never run code directly—your Python loop runs the tools and feeds results back into `state`.
+- Production agents always need hard step caps (`MAX_AGENT_STEPS`) and rate limits so loops can't run wild.
+
+### Production Deep Dive: Runaway Agent Loops (`while True:` is Forbidden)
 An unbounded agent loop (`while True:`) in a notebook is annoying; in an automated backend it can cause a multi-thousand-dollar bill or a self-inflicted outage within minutes.
 
 #### Where It Turns Catastrophic
