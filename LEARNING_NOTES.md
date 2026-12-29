@@ -46,6 +46,7 @@ An unbounded agent loop (`while True:`) in a notebook is annoying; in an automat
 3. **Lab 03 (`03_embeddings_vector_search.ipynb`)**: Generated 768-dim embeddings (`text-embedding-005`), measured cosine similarity, wired a live BigQuery `CLOUD_RESOURCE` connection (`vertex_ai_conn`), and ran `ML.GENERATE_EMBEDDING` + `VECTOR_SEARCH` in SQL.
 4. **Lab 04 (`04_rag_context_assembly.ipynb`)**: Assembled grounded RAG prompts with `[Source | Section]` citations, context-budget caps, similarity thresholds, and out-of-scope refusal guardrails.
 5. **Lab 05 (`05_vertex_ai_rag_engine.ipynb`)**: Provisioned a managed Vertex AI RAG Corpus (`RagManagedDb` + `text-embedding-005`), auto-ingested & chunked GCS files (`rag.import_files`), and grounded Gemini via `VertexRagStore` retrieval tools.
+6. **Lab 06 (`06_enterprise_rag_knowledge_engine.ipynb`)**: Built a 2-tier Enterprise RAG Knowledge Engine—batch unstructured-to-structured JSON extraction & sentence embedding in **BigQuery** (`ML.GENERATE_TEXT`, `ML.GENERATE_EMBEDDING`), low-latency operational serving in **Cloud SQL for PostgreSQL + `pgvector` (HNSW)** via `cloud-sql-python-connector`, and an autonomous **Google ADK** Financial Analyst agent (`LlmAgent` + `Runner`), then cleaned up Cloud SQL & BigQuery resources.
 
 ### Core Concepts Proved (So Far)
 - Never assume a table schema—verify columns, check empty/null rows, and filter out "too short" stubs and "too long" unchunked docs before embedding.
@@ -55,6 +56,17 @@ An unbounded agent loop (`while True:`) in a notebook is annoying; in an automat
 - **`TOP_K` Shortlist vs. Final Judge**: Vector search is just a fast librarian narrowing 1M chunks down to `TOP_K` candidates; **Gemini is the final judge** reading all `TOP_K` chunks to pick the real answer (if `TOP_K` is too small, broad words like `"RAG"` can crowd out the real answer at `#4`—solved in production via Hybrid Search + Re-ranking).
 - **Why Not Dump Everything into a 1M-Token Window?**: Long context works great for `<30` shared pages, but enterprise data needs RAG for **1,000x lower cost**, **~1s latency**, **>1M-token scale**, **row-level user permissions**, and avoiding **"Lost in the Middle" context noise/outdated policy collisions**.
 - **DIY RAG vs. Managed Vertex AI RAG Engine**: DIY gives full custom chunking/filtering/DB control; Vertex AI RAG Engine eliminates chunking/embedding/index plumbing for fast deployment (watch out for regional co-location of `VertexRagStore` + model endpoint and cap/stream long responses!).
+- **2-Tier Enterprise Data Architecture (BigQuery vs. Cloud SQL Postgres)**:
+  - **BigQuery** = analytical warehouse for massive batch crunching (~1–3s query spin-up).
+  - **Cloud SQL for PostgreSQL** = Google-managed Postgres with `pgvector` (HNSW nearest-neighbor index) + `google_ml_integration` for millisecond operational lookups; `cloud-sql-python-connector` + `SQLAlchemy` connection pools (`engine`) keep warm IAM-encrypted tunnels open without IP whitelisting or manual SSL certs.
+- **GCP "Data\*" Movement Cheat Sheet**:
+  - **Datastream** = `Cloud SQL ──▶ BigQuery` (one-way CDC log replication *into* BigQuery).
+  - **Dataform** = `BigQuery ──▶ BigQuery` (Git + DAG + SQL assertions *inside* BigQuery, like `dbt`).
+  - **Dataflow** = `Anywhere ──▶ Python/AI/Streaming ──▶ Anywhere` (e.g. `BigQuery ──▶ Vertex AI Embeddings ──▶ Cloud SQL`, or 24/7 Pub/Sub/Kafka streams).
+- **Google ADK Mapped to DIY Chapter 1 Loop**:
+  - Tool (`def knowledge_lookup(...)`) = Python function + docstring/type hints Gemini reads.
+  - `LlmAgent` = `model` + `instruction` + `tools=[...]`.
+  - `InMemorySessionService` = multi-user `state` memory; `Runner` = automatic tool-calling loop streaming events (`event.is_final_response()`) as `Runner` invokes your tool and your tool queries Cloud SQL.
 
 ### Production Deep Dive: Verifying PDF Extraction Quality & How Document AI Works
 1. **3-Layer Extraction Verification (Before Embedding at Scale)**:
