@@ -35,3 +35,33 @@ An unbounded agent loop (`while True:`) in a notebook is annoying; in an automat
 3. **Tool Idempotency & Blast-Radius Limits**: Mutating tools must require idempotency keys (or human-in-the-loop approval for high-stakes actions), and data tools (like BigQuery) must set `maximum_bytes_billed`.
 4. **Loop Prevention on Event Buses**: Tag agent-authored events/comments (`actor: bot` / correlation IDs + hop count TTL) and drop self-triggered webhooks at ingress.
 5. **Quota Isolation & GCP Billing Alerts**: Separate batch/background agents into their own GCP project (or separate Vertex AI quota pool) from latency-sensitive user traffic, with automated GCP Budget Alerts.
+
+---
+
+## Chapter 2: Data Readiness, Document Processing & RAG
+
+### What I Built (In Progress)
+1. **Lab 01 (`01_data_exploration_bigquery.ipynb`)**: Scouted BigQuery schemas (`INFORMATION_SCHEMA`), audited null completeness, and profiled article length distributions to pick RAG chunking bounds.
+2. **Lab 02 (`02_document_processing.ipynb`)**: Extracted PDF/image metadata directly from GCS (`gs://`) via Gemini multimodal, chunked text with sentence-boundary overlap, and explored BigQuery + Document AI (`ML.PROCESS_DOCUMENT`).
+3. **Lab 03 (`03_embeddings_vector_search.ipynb`)**: Generated 768-dim embeddings (`text-embedding-005`), measured cosine similarity, wired a live BigQuery `CLOUD_RESOURCE` connection (`vertex_ai_conn`), and ran `ML.GENERATE_EMBEDDING` + `VECTOR_SEARCH` in SQL.
+4. **Lab 04 (`04_rag_context_assembly.ipynb`)**: Assembled grounded RAG prompts with `[Source | Section]` citations, context-budget caps, similarity thresholds, and out-of-scope refusal guardrails.
+5. **Lab 05 (`05_vertex_ai_rag_engine.ipynb`)**: Provisioned a managed Vertex AI RAG Corpus (`RagManagedDb` + `text-embedding-005`), auto-ingested & chunked GCS files (`rag.import_files`), and grounded Gemini via `VertexRagStore` retrieval tools.
+
+### Core Concepts Proved (So Far)
+- Never assume a table schema—verify columns, check empty/null rows, and filter out "too short" stubs and "too long" unchunked docs before embedding.
+- Chunk overlap (`overlap=200`) preserves context across split sentences; metadata attached per chunk enables filtered search later.
+- **Document AI vs. Embedding Models**: Document AI only turns messy PDFs into clean text/fields; `text-embedding-005` only turns clean text into 768-number vectors; math/DBs (`VECTOR_SEARCH`) compute similarity/distance.
+- **Python vs. BigQuery SQL RAG**: Use **BigQuery SQL** for heavy offline/batch parsing & vector search over 100K–100M rows; use **Python** for live interactive chat assembly, Pydantic schemas, streaming, and Agent loops.
+- **`TOP_K` Shortlist vs. Final Judge**: Vector search is just a fast librarian narrowing 1M chunks down to `TOP_K` candidates; **Gemini is the final judge** reading all `TOP_K` chunks to pick the real answer (if `TOP_K` is too small, broad words like `"RAG"` can crowd out the real answer at `#4`—solved in production via Hybrid Search + Re-ranking).
+- **Why Not Dump Everything into a 1M-Token Window?**: Long context works great for `<30` shared pages, but enterprise data needs RAG for **1,000x lower cost**, **~1s latency**, **>1M-token scale**, **row-level user permissions**, and avoiding **"Lost in the Middle" context noise/outdated policy collisions**.
+- **DIY RAG vs. Managed Vertex AI RAG Engine**: DIY gives full custom chunking/filtering/DB control; Vertex AI RAG Engine eliminates chunking/embedding/index plumbing for fast deployment (watch out for regional co-location of `VertexRagStore` + model endpoint and cap/stream long responses!).
+
+### Production Deep Dive: Verifying PDF Extraction Quality & How Document AI Works
+1. **3-Layer Extraction Verification (Before Embedding at Scale)**:
+   - **Layout Parsers + Confidence Thresholds**: Never pay a chat LLM to re-type 90-page PDFs word-for-word. Use Document AI Layout/Form Parsers and auto-flag blocks/entities with confidence `< 0.85` for human review (HITL).
+   - **Golden Set Retrieval Eval (20–50 SME Questions)**: Test tricky PDF spots (tables, footnotes, multi-column text) and measure **Hit Rate / Recall@K** before indexing 10,000 docs.
+   - **Data Sanity Checks**: Flag suspiciously short extractions (e.g., a 20-page PDF yielding `< 200` chars = broken scan/OCR).
+2. **How Document AI Parses & Scores Internally**:
+   - **Stage 1 — Vision + OCR**: Detects character/word bounding boxes (`x, y` pixel coordinates) on rendered page images, producing per-token recognition probabilities.
+   - **Stage 2 — Spatial Layout Transformer (DocFormer / LayoutLM-style)**: Combines **3 signals at once**—*text tokens + 2D `(x, y)` coordinates + visual page pixels*—to reconstruct reading order, multi-column flows, headers, and table rows/cells.
+   - **Stage 3 — Entity Tagging & Calibrated Confidence Score (`0.0–1.0`)**: Classifies spans (e.g., `contract_value`, `effective_date`) and combines OCR clarity + entity classification probability (`softmax`) into a calibrated `confidence` score per field.
