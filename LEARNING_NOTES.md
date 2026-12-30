@@ -40,15 +40,17 @@ An unbounded agent loop (`while True:`) in a notebook is annoying; in an automat
 
 ## Chapter 2: Data Readiness, Document Processing & RAG
 
-### What I Built (In Progress)
+### What I Built
 1. **Lab 01 (`01_data_exploration_bigquery.ipynb`)**: Scouted BigQuery schemas (`INFORMATION_SCHEMA`), audited null completeness, and profiled article length distributions to pick RAG chunking bounds.
 2. **Lab 02 (`02_document_processing.ipynb`)**: Extracted PDF/image metadata directly from GCS (`gs://`) via Gemini multimodal, chunked text with sentence-boundary overlap, and explored BigQuery + Document AI (`ML.PROCESS_DOCUMENT`).
 3. **Lab 03 (`03_embeddings_vector_search.ipynb`)**: Generated 768-dim embeddings (`text-embedding-005`), measured cosine similarity, wired a live BigQuery `CLOUD_RESOURCE` connection (`vertex_ai_conn`), and ran `ML.GENERATE_EMBEDDING` + `VECTOR_SEARCH` in SQL.
 4. **Lab 04 (`04_rag_context_assembly.ipynb`)**: Assembled grounded RAG prompts with `[Source | Section]` citations, context-budget caps, similarity thresholds, and out-of-scope refusal guardrails.
 5. **Lab 05 (`05_vertex_ai_rag_engine.ipynb`)**: Provisioned a managed Vertex AI RAG Corpus (`RagManagedDb` + `text-embedding-005`), auto-ingested & chunked GCS files (`rag.import_files`), and grounded Gemini via `VertexRagStore` retrieval tools.
 6. **Lab 06 (`06_enterprise_rag_knowledge_engine.ipynb`)**: Built a 2-tier Enterprise RAG Knowledge Engine—batch unstructured-to-structured JSON extraction & sentence embedding in **BigQuery** (`ML.GENERATE_TEXT`, `ML.GENERATE_EMBEDDING`), low-latency operational serving in **Cloud SQL for PostgreSQL + `pgvector` (HNSW)** via `cloud-sql-python-connector`, and an autonomous **Google ADK** Financial Analyst agent (`LlmAgent` + `Runner`), then cleaned up Cloud SQL & BigQuery resources.
+7. **Lab 07 (`07_graph_rag_spanner.ipynb`)**: Extracted `(Node) ─[Relationship]─▶ (Node)` Knowledge Graphs from raw text into **Cloud Spanner Graph** (`LLMGraphTransformer` + `SpannerGraphStore`), combined `COSINE_DISTANCE` vector entity resolution (`KgNode`) with GQL graph traversal (`SpannerGraphQAChain`), wired a multi-agent **ADK** fallback to live **Google Search**, and tested **Vertex AI Agent Engine (`AdkApp`)** locally.
+8. **Lab 08 (`08_agentic_rag_mcp_adk.ipynb`)**: Decoupled Spanner GraphRAG into a standalone **MCP (Model Context Protocol v2) Streamable HTTP Server** (`MCPServer` + `@mcp.tool()`), connected an **ADK `LlmAgent`** over HTTP via `MCPToolset` with zero database code inside the agent, and cleaned up both the local MCP server and Cloud Spanner instance.
 
-### Core Concepts Proved (So Far)
+### Core Concepts Proved
 - Never assume a table schema—verify columns, check empty/null rows, and filter out "too short" stubs and "too long" unchunked docs before embedding.
 - Chunk overlap (`overlap=200`) preserves context across split sentences; metadata attached per chunk enables filtered search later.
 - **Document AI vs. Embedding Models**: Document AI only turns messy PDFs into clean text/fields; `text-embedding-005` only turns clean text into 768-number vectors; math/DBs (`VECTOR_SEARCH`) compute similarity/distance.
@@ -56,9 +58,10 @@ An unbounded agent loop (`while True:`) in a notebook is annoying; in an automat
 - **`TOP_K` Shortlist vs. Final Judge**: Vector search is just a fast librarian narrowing 1M chunks down to `TOP_K` candidates; **Gemini is the final judge** reading all `TOP_K` chunks to pick the real answer (if `TOP_K` is too small, broad words like `"RAG"` can crowd out the real answer at `#4`—solved in production via Hybrid Search + Re-ranking).
 - **Why Not Dump Everything into a 1M-Token Window?**: Long context works great for `<30` shared pages, but enterprise data needs RAG for **1,000x lower cost**, **~1s latency**, **>1M-token scale**, **row-level user permissions**, and avoiding **"Lost in the Middle" context noise/outdated policy collisions**.
 - **DIY RAG vs. Managed Vertex AI RAG Engine**: DIY gives full custom chunking/filtering/DB control; Vertex AI RAG Engine eliminates chunking/embedding/index plumbing for fast deployment (watch out for regional co-location of `VertexRagStore` + model endpoint and cap/stream long responses!).
-- **2-Tier Enterprise Data Architecture (BigQuery vs. Cloud SQL Postgres)**:
+- **2-Tier Enterprise Data Architecture (BigQuery vs. Cloud SQL Postgres vs. Cloud Spanner)**:
   - **BigQuery** = analytical warehouse for massive batch crunching (~1–3s query spin-up).
   - **Cloud SQL for PostgreSQL** = Google-managed Postgres with `pgvector` (HNSW nearest-neighbor index) + `google_ml_integration` for millisecond operational lookups; `cloud-sql-python-connector` + `SQLAlchemy` connection pools (`engine`) keep warm IAM-encrypted tunnels open without IP whitelisting or manual SSL certs.
+  - **Cloud Spanner (`Spanner Graph`)** = globally distributed, horizontally scalable operational DB with a native Property Graph engine (`GQL`), storing SQL tables + vectors + relationship graphs in one place.
 - **GCP "Data\*" Movement Cheat Sheet**:
   - **Datastream** = `Cloud SQL ──▶ BigQuery` (one-way CDC log replication *into* BigQuery).
   - **Dataform** = `BigQuery ──▶ BigQuery` (Git + DAG + SQL assertions *inside* BigQuery, like `dbt`).
@@ -67,6 +70,14 @@ An unbounded agent loop (`while True:`) in a notebook is annoying; in an automat
   - Tool (`def knowledge_lookup(...)`) = Python function + docstring/type hints Gemini reads.
   - `LlmAgent` = `model` + `instruction` + `tools=[...]`.
   - `InMemorySessionService` = multi-user `state` memory; `Runner` = automatic tool-calling loop streaming events (`event.is_final_response()`) as `Runner` invokes your tool and your tool queries Cloud SQL.
+- **Hybrid GraphRAG (Why Vector + Graph Beats Either Alone)**:
+  - *Pure Graph* fails when users type nicknames (*"Larry Page"*) instead of exact node IDs (*"Lawrence Edward Page"*).
+  - *Pure Vector* fails when the fact chunk uses pronouns (*"He has also invested..."*) or requires multi-hop relationships.
+  - *Hybrid GraphRAG* uses **Vectors** to resolve fuzzy wording to canonical entities (`KgNode`), then **Graph GQL** (`MATCH (p)-[:INVESTMENT]->(o)`) for exact relationship traversal.
+- **MCP (Model Context Protocol = "USB-C for AI Tools")**:
+  - Wrapping data tools in a standalone MCP HTTP server (`MCPServer` + `@mcp.tool()`) decouples database logic from agent code so *any* agent (`ADK` via `MCPToolset`, microservices, IDEs) can discover and call tools over standard HTTP.
+- **Always Set Explicit `thinking_budget=0` on Extraction/RAG Pipelines**:
+  - Wrapper libraries (like LangChain `ChatVertexAI` / `LLMGraphTransformer`) leave Gemini 3 thinking uncapped by default, turning a 4.7s extraction into a 2+ minute hidden token burn ($2,000+ wasted per 100K docs!).
 
 ### Production Deep Dive: Verifying PDF Extraction Quality & How Document AI Works
 1. **3-Layer Extraction Verification (Before Embedding at Scale)**:
